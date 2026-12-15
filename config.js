@@ -123,6 +123,7 @@ export const CONFIG = {
     sendHz: 30,
     interpDelay: 0.1,         // seconds of interpolation buffer for the opponent
     pingInterval: 1.0,
+    timeout: 15,              // seconds without any message before the opponent counts as disconnected
   },
 
   fx: {

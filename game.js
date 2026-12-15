@@ -1054,7 +1054,7 @@ function takeDamage(dmg, kind = 'hit') {
    VERSUS + NETWORK  (PeerJS, public broker)
    ===================================================================== */
 const net = {
-  peer: null, conn: null,
+  peer: null, conn: null, rtt: 0, offset: 0, pingT: 0, snaps: [], rounds: 5, spawn: 'facing',
   close() { try { this.conn?.close(); this.peer?.destroy(); } catch (e) {} this.conn = this.peer = null; }
 };
 function netSend(o) {
@@ -1063,6 +1063,7 @@ function netSend(o) {
   if (lat > 0) setTimeout(() => c.open && c.send(o), lat / 2); else c.send(o);
 }
 const netNow = () => Date.now();
+const toLocal = ts => ts - net.offset;   // remote clock -> local clock
 const status = h => $('#status').innerHTML = h;
 function genCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; return Array.from({ length: 5 }, () => a[Math.floor(Math.random() * a.length)]).join(''); }
 function host() {
@@ -1089,9 +1090,21 @@ function attach(c, asHost) {
   net.conn = c;
   const go = () => startVersus(asHost);
   c.open ? go() : c.on('open', go);
-  c.on('data', m => { const lat = +settings.simLatency; if (lat > 0) setTimeout(() => onData(m), lat / 2); else onData(m); });
-  c.on('close', () => { if (versus && net.conn === c) { toast('Opponent disconnected', 3500); leaveMatch(); status('Opponent disconnected.'); setLocked(false); if (document.pointerLockElement) document.exitPointerLock(); } });
+  c.on('data', m => { net.lastRx = Date.now(); const lat = +settings.simLatency; if (lat > 0) setTimeout(() => onData(m), lat / 2); else onData(m); });
+  c.on('close', () => { if (net.conn === c) dropOpponent(); });
+  net.lastRx = Date.now();
 }
+function dropOpponent() {
+  if (!versus) return;
+  toast('Opponent disconnected', 3500); leaveMatch(); status('Opponent disconnected.');
+  setLocked(false); if (document.pointerLockElement) document.exitPointerLock();
+}
+// heartbeat on a timer (keeps running while the tab is in the background)
+setInterval(() => {
+  if (!versus || !net.conn) return;
+  netSend({ t: 'ping', c: Date.now() });
+  if (Date.now() - net.lastRx > CONFIG.net.timeout * 1000) dropOpponent();
+}, CONFIG.net.pingInterval * 1000);
 function buildArena() {
   const n = CONFIG.versus.arenaTiles / 2, w = { world: true, owner: 'W' };
   for (let k = 0; k < CONFIG.versus.arenaLevels; k++) for (let t = -n; t < n; t++) {
@@ -1104,7 +1117,7 @@ function buildArena() {
 let spawnSeed = 0;
 function respawn() {
   if (versus) {
-    if (settings.spawnMode === 'random' && spawnSeed) {
+    if (net.spawn === 'random' && spawnSeed) {
       let s = spawnSeed + (isHost ? 0 : 7919); const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
       const a = r() * 6.283, d = r() * CONFIG.versus.randomSpawnRadiusTiles * T;
       P.x = Math.floor(Math.cos(a) * d / T) * T + T / 2; P.z = Math.floor(Math.sin(a) * d / T) * T + T / 2; yaw = Math.atan2(P.x, P.z);
@@ -1124,10 +1137,14 @@ function onElimination(iWon) {
   if (roundOver) return;
   if (iWon) myScore++; else oppScore++;
   roundOver = true; updateHud();
-  const target = +settings.roundsToWin, matchOver = myScore >= target || oppScore >= target;
+  const target = net.rounds, matchOver = myScore >= target || oppScore >= target;
   $('#banner').textContent = matchOver ? (myScore >= target ? 'VICTORY!' : 'DEFEAT') : iWon ? 'ROUND WON' : 'ROUND LOST';
   $('#banner').style.opacity = 1;
-  setTimeout(() => newRound(matchOver), matchOver ? 4500 : 2500);
+  if (isHost) setTimeout(() => {
+    if (!versus) return;
+    spawnSeed = 1 + Math.floor(Math.random() * 1e9);
+    netSend({ t: 'round', reset: matchOver, seed: spawnSeed }); newRound(matchOver);
+  }, matchOver ? 4500 : 2500);
 }
 function newRound(resetScore) {
   if (!versus) return;
@@ -1139,9 +1156,11 @@ function startVersus(asHost) {
   clearAll(); buildArena(); resetMats(); myScore = oppScore = 0; roundOver = false;
   remote = makeChar({ shirt: 0xd9553a, pants: 0x4a3a30, hair: 0x1c1c22, pack: 0x444b55 });
   Object.assign(remote, { dead: false, target: new THREE.Vector3(), yaw: 0, sh: 100, hFrac: 1 }); scene.add(remote.g);
+  net.snaps = []; net.rounds = +settings.roundsToWin; net.spawn = settings.spawnMode; spawnSeed = 0;
+  if (asHost) { spawnSeed = 1 + Math.floor(Math.random() * 1e9); netSend({ t: 'cfg', rounds: net.rounds, spawn: net.spawn, seed: spawnSeed }); }
   respawn(); setSlot(CONFIG.combat.loadout[0]); setLocked(false); if (document.pointerLockElement) document.exitPointerLock();
   $('#playBtn').textContent = 'FIGHT!'; $('#leaveBtn').style.display = 'inline-block';
-  status(`Connected! First to ${settings.roundsToWin} wins. Press FIGHT!`);
+  status(`Connected! First to ${net.rounds} wins. Press FIGHT!`);
 }
 function leaveMatch() {
   const was = versus; net.close();
@@ -1154,11 +1173,18 @@ function leaveMatch() {
 function onData(m) {
   if (!versus || !remote) return;
   switch (m.t) {
-    case 's': remote.target.set(...m.p); remote.yaw = m.yaw; remote.dead = m.dead; remote.hFrac = m.h; remote.sh = m.sh; if (m.item !== remote.item) setHeld(remote, m.item); break;
+    case 'ping': netSend({ t: 'pong', c: m.c, s: Date.now() }); break;
+    case 'pong': { const now = Date.now(); net.rtt = now - m.c; net.offset = m.s - (m.c + net.rtt / 2); $('#ping').textContent = `${Math.round(net.rtt)} ms`; break; }
+    case 'cfg': net.rounds = m.rounds; net.spawn = m.spawn; spawnSeed = m.seed; respawn(); status(`Connected! First to ${net.rounds} wins. Press FIGHT!`); break;
+    case 'round': spawnSeed = m.seed; newRound(m.reset); break;
+    case 's':
+      net.snaps.push({ t: toLocal(m.ts), p: m.p, yaw: m.yaw }); if (net.snaps.length > 40) net.snaps.shift();
+      remote.target.set(...m.p); remote.yaw = m.yaw; remote.dead = m.dead; remote.hFrac = m.h; remote.sh = m.sh; if (m.item !== remote.item) setHeld(remote, m.item); break;
     case 'p': {
       const ex = pieces.get(keyOf(m.d));
-      if (ex) { if (ex.world || ex.ts < m.ts || (ex.ts === m.ts && ex.owner < m.owner)) break; removePiece(ex, { remote: true, silent: true, noCollapse: true }); }
-      placePiece(m.d, { id: m.id, owner: m.owner, ts: m.ts });
+      const ts = toLocal(m.ts);
+      if (ex) { if (ex.world || ex.ts < ts || (ex.ts === ts && ex.owner < m.owner)) break; removePiece(ex, { remote: true, silent: true, noCollapse: true }); }
+      placePiece(m.d, { id: m.id, owner: m.owner, ts });
       break;
     }
     case 'x': { const p = byId.get(m.id); if (p) removePiece(p, { remote: true }); break; }
@@ -1336,9 +1362,15 @@ function frame(now) {
 
   // remote
   if (remote) {
-    tmp.copy(remote.target).sub(remote.g.position); const rs = tmp.length() / Math.max(dt, 0.001) * 0.2;
-    remote.g.position.lerp(remote.target, Math.min(1, dt * 14));
-    let df = remote.yaw - remote.g.rotation.y; df = Math.atan2(Math.sin(df), Math.cos(df)); remote.g.rotation.y += df * Math.min(1, dt * 14);
+    const prev = remote.g.position.clone(), rt = Date.now() - CONFIG.net.interpDelay * 1000, S = net.snaps;
+    let a = null, bb = null;
+    for (let i = S.length - 1; i > 0; i--) if (S[i - 1].t <= rt && S[i].t >= rt) { a = S[i - 1]; bb = S[i]; break; }
+    if (a) {
+      const f = (rt - a.t) / Math.max(1, bb.t - a.t);
+      remote.g.position.set(a.p[0] + (bb.p[0] - a.p[0]) * f, a.p[1] + (bb.p[1] - a.p[1]) * f, a.p[2] + (bb.p[2] - a.p[2]) * f);
+      let dy = bb.yaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); remote.g.rotation.y = a.yaw + dy * f;
+    } else if (S.length) { const l = S[S.length - 1]; remote.g.position.lerp(new THREE.Vector3(...l.p), Math.min(1, dt * 10)); remote.g.rotation.y = l.yaw; }
+    const rs = prev.distanceTo(remote.g.position) / Math.max(dt, 0.001);
     remote.g.visible = !remote.dead; animChar(remote, Math.min(rs, 11), dt, remote.hFrac || 1);
   }
 
@@ -1363,7 +1395,7 @@ function frame(now) {
 
   // net state
   sendT -= dt;
-  if (versus && sendT <= 0) { sendT = 1 / CONFIG.net.sendHz; netSend({ t: 's', p: [P.x, P.y, P.z], yaw: charYaw, item: heldItem(), dead: P.dead, h: Hcur / PL.height, sh: P.sh }); }
+  if (versus && sendT <= 0) { sendT = 1 / CONFIG.net.sendHz; netSend({ t: 's', ts: Date.now(), p: [P.x, P.y, P.z], yaw: charYaw, item: heldItem(), dead: P.dead, h: Hcur / PL.height, sh: P.sh }); }
 
   // world follow + HUD
   ground.position.x = Math.round(P.x / 26.6666) * 26.6666; ground.position.z = Math.round(P.z / 26.6666) * 26.6666;
@@ -1385,7 +1417,8 @@ if (DEBUG) window.__bb = {
   get edit() { return edit; }, get plan() { return plan; }, get planBad() { return planBad; }, get mode() { return mode; },
   setLook: (y, p) => { yaw = y; pitch = p; }, setPos: (x, y, z) => { P.x = x; P.y = y; P.z = z; P.vx = P.vz = P.vy = 0; },
   trigger, release, tryPlace, targetFor, openEdit, confirmEdit, setLocked, removePiece, damagePiece, setSlot, setPiece, updateGhost,
-  placePiece, clearAll, applyShape, get slideT() { return slideT; }, get mantle() { return mantle; }, get Hcur() { return Hcur; },
+  placePiece, clearAll, applyShape, netSend, takeDamage, editTarget, net, get score() { return [myScore, oppScore, roundOver]; },
+  get slideT() { return slideT; }, get mantle() { return mantle; }, get Hcur() { return Hcur; },
   setSel: s => { if (edit) edit.sel = s; }, paint: () => { if (edit) edit.painted = true; },
 };
 requestAnimationFrame(frame);
