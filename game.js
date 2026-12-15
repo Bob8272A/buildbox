@@ -4,14 +4,16 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { CONFIG } from './config.js';
 
 /* =====================================================================
    CONSTANTS
    Tile is 5 wide x 3.75 tall (a 36.9 degree ramp, same ratio as the
    big battle-royale builder).
    ===================================================================== */
-const W = 5, HH = 3.75, TH = 0.3, R = 0.35, E = 0.001;
-const STAND_H = 1.8, CROUCH_H = 1.2;
+const W = CONFIG.grid.tile, HH = CONFIG.grid.level, TH = CONFIG.grid.floorThickness, WT = CONFIG.grid.wallThickness;
+const R = CONFIG.player.radius, E = 0.001;
+const STAND_H = CONFIG.player.height, CROUCH_H = CONFIG.player.crouchHeight;
 const FULL = 511;
 const PIECE_HP = [150, 300, 500];
 const $ = s => document.querySelector(s);
@@ -32,7 +34,8 @@ const ACTIONS = [
   ['stairs', 'Ramp', 'Building', 'KeyC'], ['roof', 'Cone (roof)', 'Building', 'KeyV'],
   ['edit', 'Edit / Confirm edit', 'Building', 'KeyG'], ['resetEdit', 'Reset edit', 'Building', 'KeyH'],
   ['wood', 'Wood', 'Building', 'F5'], ['brick', 'Brick', 'Building', 'F6'], ['metal', 'Metal', 'Building', 'F7'],
-  ['respawn', 'Respawn (solo)', 'Other', 'KeyP']
+  ['respawn', 'Respawn (solo)', 'Other', 'KeyP'],
+  ['debugGrid', 'Toggle debug grid', 'Other', 'F8']
 ];
 function defaultBinds() { const d = {}; ACTIONS.forEach(a => d[a[0]] = a[3]); return d; }
 function loadBinds() {
@@ -250,7 +253,7 @@ scene.add(ground);
 function collBoxes(kind, v) {
   const B = [];
   if (kind === 'floor') B.push([0, -TH, 0, W, 0, W]);
-  else if (kind === 'wall') B.push(v === 'x' ? [0, 0, -TH / 2, W, HH - 0.01, TH / 2] : [-TH / 2, 0, 0, TH / 2, HH - 0.01, W]);
+  else if (kind === 'wall') B.push(v === 'x' ? [0, 0, -WT / 2, W, HH - 0.01, WT / 2] : [-WT / 2, 0, 0, WT / 2, HH - 0.01, W]);
   else if (kind === 'stairs') {
     const n = 32, st = W / n;
     for (let i = 0; i < n; i++) {
@@ -258,7 +261,7 @@ function collBoxes(kind, v) {
       B.push([[0, y0, a0, W, top, a1], [a0, y0, 0, a1, top, W], [0, y0, W - a1, W, top, W - a0], [W - a1, y0, 0, W - a0, top, W]][v]);
     }
   } else if (kind === 'roof') {
-    const n = 25, dy = 2.6 / n, di = (W / 2) / n;
+    const n = 25, dy = CONFIG.grid.coneHeight / n, di = (W / 2) / n;
     for (let l = 0; l < n; l++) { const i = l * di; B.push([i, l * dy, i, W - i, (l + 1) * dy, W - i]); }
   }
   return B;
@@ -318,7 +321,7 @@ function frameBoxes(kind, v) { // visual only: panel + chunky perimeter beams
   return B;
 }
 function pyramidGeo() {
-  const rise = 2.6, c = [[0, 0, 0], [W, 0, 0], [W, 0, W], [0, 0, W]], ap = [W / 2, rise, W / 2], pos = [];
+  const rise = CONFIG.grid.coneHeight, c = [[0, 0, 0], [W, 0, 0], [W, 0, W], [0, 0, W]], ap = [W / 2, rise, W / 2], pos = [];
   for (let i = 0; i < 4; i++) pos.push(...c[i], ...ap, ...c[(i + 1) % 4]);
   pos.push(...c[0], ...c[1], ...c[2], ...c[0], ...c[2], ...c[3]);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
@@ -553,6 +556,7 @@ function trigger(a) {
     case 'resetEdit': if (edit) edit.sel.fill(false); break;
     case 'reload': if (mode === 'build') { rotOff = (rotOff + 1) % 4; } else startReload(); break;
     case 'respawn': if (!versus) respawn(); break;
+    case 'debugGrid': showGrid = !showGrid; toast(showGrid ? 'Debug grid on' : 'Debug grid off'); break;
     case 'fire': firePress = true; break;
   }
 }
@@ -708,6 +712,21 @@ function planPlacement(kind, hit) {
     for (let t = 0; t < 3 && pieces.has(keyOf(d)); t++) { d.i += DIRS[fc][0]; d.j += DIRS[fc][1]; }
   }
   return d;
+}
+/* ---------- debug grid ---------- */
+let showGrid = false;
+const gridHelper = new THREE.GridHelper(W * 24, 24, 0xffffff, 0xffffff);
+gridHelper.material.transparent = true; gridHelper.material.opacity = 0.35; gridHelper.material.depthWrite = false;
+gridHelper.visible = false; scene.add(gridHelper);
+const targetCell = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(W, HH, W)), new THREE.LineBasicMaterial({ color: 0xffd23f }));
+targetCell.visible = false; scene.add(targetCell);
+function updateDebugGrid() {
+  gridHelper.visible = showGrid;
+  targetCell.visible = showGrid && !!plan;
+  if (!showGrid) return;
+  const lvl = Math.floor((P.y + 0.1) / HH);
+  gridHelper.position.set(Math.round(P.x / W) * W, lvl * HH + 0.03, Math.round(P.z / W) * W);
+  if (plan) targetCell.position.set(plan.i * W + W / 2, plan.k * HH + HH / 2, plan.j * W + W / 2);
 }
 const ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), ghostOK);
 ghost.visible = false; ghost.renderOrder = 5; scene.add(ghost);
@@ -1025,7 +1044,7 @@ function frame(now) {
   }
 
   // actions
-  act -= dt; updateGhost(); updateEdit();
+  act -= dt; updateGhost(); updateEdit(); updateDebugGrid();
   if (locked && !P.dead && !roundOver && !edit) {
     const fireDown = isDown('fire'), want = fireDown || firePress;
     if (mode === 'build') {
