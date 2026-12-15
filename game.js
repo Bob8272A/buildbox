@@ -868,12 +868,29 @@ function aimHit(range) {
   if (!h) return null;
   return { piece: h.object.userData.piece, point: h.point, dist: h.distance };
 }
+/** Full (unedited) outline of a piece, so aiming through a window/door still targets it. */
+function pieceBox(d) {
+  const x0 = d.i * T, y0 = d.k * LV, z0 = d.j * T, wt = CONFIG.grid.wallThickness / 2 + 0.05;
+  if (d.kind === 'wall') return d.orient === 'x'
+    ? [{ x: x0, y: y0, z: z0 - wt }, { x: x0 + T, y: y0 + LV, z: z0 + wt }]
+    : [{ x: x0 - wt, y: y0, z: z0 }, { x: x0 + wt, y: y0 + LV, z: z0 + T }];
+  if (d.kind === 'floor') return [{ x: x0, y: y0 - 0.25, z: z0 }, { x: x0 + T, y: y0 + 0.05, z: z0 + T }];
+  return [{ x: x0, y: y0, z: z0 }, { x: x0 + T, y: y0 + (d.kind === 'stairs' ? LV : CONFIG.grid.coneHeight), z: z0 + T }];
+}
 function editTarget() {
-  const h = aimHit(camDist + BLD.editRangeTiles * T + 1);
-  if (!h) return null;
-  const chest = new THREE.Vector3(P.x, P.y + 1.2, P.z);
-  if (chest.distanceTo(h.point) > BLD.editRangeTiles * T) return null;
-  const p = h.piece;
+  const range = camDist + BLD.editRangeTiles * T + 1, chest = new THREE.Vector3(P.x, P.y + 1.2, P.z);
+  const h = aimHit(range);
+  let best = h ? { p: h.piece, t: h.dist } : null;
+  const seen = new Set(), ci = Math.floor(P.x / T), cj = Math.floor(P.z / T);
+  for (let x = ci - 2; x <= ci + 2; x++) for (let z = cj - 2; z <= cj + 2; z++) cellIndex.get(cellKey(x, z))?.forEach(p => {
+    if (seen.has(p)) return; seen.add(p);
+    const [mn, mx] = pieceBox(p.d), t = rayBox(camera.position, lookDir, mn, mx);
+    if (t !== null && t < range && (!best || t < best.t - 0.01)) best = { p, t };
+  });
+  if (!best) return null;
+  const point = camera.position.clone().addScaledVector(lookDir, best.t);
+  if (chest.distanceTo(point) > BLD.editRangeTiles * T) return null;
+  const p = best.p;
   if (p.world || (versus && p.owner !== myId)) return null;
   return p;
 }
