@@ -131,6 +131,19 @@ export const CONFIG = {
     timeout: 15,              // seconds without any message before the opponent counts as disconnected
   },
 
+  gfx: {
+    arenaRadius: 110,         // flat, buildable ground; hills start outside this
+    sunDir: [0.45, 0.62, 0.35],
+    sunIntensity: 2.7, hemiIntensity: 0.45, envIntensity: 0.6,
+    fogColor: 0xd3e6f6, fogNear: 180, fogFar: 900,
+    grassTile: 6, grassTint: 0xe2f2c6,
+    treeCount: 190, rockCount: 120, bushCount: 240,
+    grassMax: 70000, grassField: 72,
+    csmFar: 180, aoIntensity: 0.9,
+    bloomStrength: 0.32, bloomThreshold: 0.95,
+    gradeSaturation: 1.16, gradeContrast: 1.05, gradeWarmth: 0.035, vignette: 0.35,
+  },
+
   fx: {
     damageNumberTime: 0.8,
     muzzleFlashTime: 0.05,
@@ -138,6 +151,18 @@ export const CONFIG = {
     shakeDecay: 10,
   },
 };
+
+// -----------------------------------------------------------------------------
+// Graphics quality presets (Settings -> Graphics). shadows: off | basic | csm
+// -----------------------------------------------------------------------------
+CONFIG.presets = {
+  low:    { renderScale: 0.8, maxDpr: 1,    shadows: 'off',   shadowRes: 1024, cascades: 2, ao: false, bloom: false, smaa: false, grade: false, vignette: false, grass: 0,    post: false },
+  medium: { renderScale: 1,   maxDpr: 1.25, shadows: 'basic', shadowRes: 2048, cascades: 2, ao: false, bloom: true,  smaa: true,  grade: true,  vignette: true,  grass: 0.35, post: true },
+  high:   { renderScale: 1,   maxDpr: 1.5,  shadows: 'csm',   shadowRes: 2048, cascades: 2, ao: true,  bloom: true,  smaa: true,  grade: true,  vignette: true,  grass: 0.7,  post: true },
+  epic:   { renderScale: 1,   maxDpr: 2,    shadows: 'csm',   shadowRes: 2048, cascades: 3, ao: true,  bloom: true,  smaa: true,  grade: true,  vignette: true,  grass: 1,    post: true },
+};
+// first-launch benchmark: ms per frame measured at High picks the preset
+CONFIG.benchmark = { epicMs: 6, highMs: 11, mediumMs: 20 };
 
 // -----------------------------------------------------------------------------
 // Default keybinds: [id, label, group, primary, secondary]
@@ -211,10 +236,16 @@ export const SETTINGS_SCHEMA = [
   ['Game', 'spawnMode', '1v1 spawns (host decides)', 'select', 'facing', [['facing', 'Facing each other, 3 tiles apart'], ['random', 'Random']]],
   ['Game', 'simLatency', 'Simulated network latency, ms (testing)', 'range', 0, [0, 300, 10]],
 
+  ['Graphics', 'preset', 'Quality preset', 'select', 'auto', [['auto', 'Auto (benchmark)'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['epic', 'Epic'], ['custom', 'Custom']]],
   ['Graphics', 'fov', 'Field of view', 'range', 80, [60, 110, 1]],
   ['Graphics', 'renderScale', 'Render scale', 'range', 1, [0.5, 1, 0.05]],
-  ['Graphics', 'shadows', 'Shadows', 'select', 'high', [['off', 'Off'], ['low', 'Low'], ['high', 'High']]],
+  ['Graphics', 'shadowMode', 'Shadows', 'select', 'csm', [['off', 'Off'], ['basic', 'Basic'], ['csm', 'Cascaded']]],
+  ['Graphics', 'ao', 'Ambient occlusion (GTAO)', 'toggle', true],
   ['Graphics', 'bloom', 'Bloom', 'toggle', true],
-  ['Graphics', 'fpsCap', 'FPS cap', 'select', '0', [['30', '30'], ['60', '60'], ['120', '120'], ['144', '144'], ['0', 'Unlocked']]],
-  ['Graphics', 'showFps', 'FPS counter', 'toggle', true],
+  ['Graphics', 'smaa', 'Anti-aliasing (SMAA)', 'toggle', true],
+  ['Graphics', 'grade', 'Colour grading', 'toggle', true],
+  ['Graphics', 'vignette', 'Vignette', 'toggle', true],
+  ['Graphics', 'grass', 'Grass density', 'range', 0.7, [0, 1, 0.05]],
+  ['Graphics', 'fpsCap', 'FPS cap', 'select', '0', [['30', '30'], ['60', '60'], ['120', '120'], ['144', '144'], ['240', '240'], ['0', 'Unlocked']]],
+  ['Graphics', 'showFps', 'FPS / frame-time counter', 'toggle', true],
 ];
