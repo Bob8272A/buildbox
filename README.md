@@ -1,11 +1,9 @@
 # BuildBox
-Browser 3D freebuild sandbox + 1v1 box fights (peer-to-peer, no server). Unofficial fan project.
+Browser 3D building sandbox + 1v1 box fights (peer-to-peer, no server). Unofficial fan project.
 
-## Publish on GitHub Pages
-1. Create a repo, add `index.html`, `game.js`, `README.md` at the repo root, push.
-2. Repo **Settings → Pages → Deploy from branch → main / (root)**.
-3. Open `https://<you>.github.io/<repo>/`.
+- Ramps, walls, floors and cones on a 5 x 3.75 grid, with piece health and a 3x3 edit grid (doors, windows, arches).
+- Pickaxe, assault rifle and pump shotgun; shield + health.
+- Fully rebindable controls (Settings in the main menu). Defaults: Q build mode, Z/X/C/V wall/floor/ramp/cone, G edit, H reset edit, F5/F6/F7 wood/brick/metal, 1-3 weapons, R reload/rotate.
+- 1v1: Host a room, share the 5-letter code, friend joins. First to 5 eliminations.
 
-## 1v1
-One player clicks **Host 1v1 Box Fight** and sends the 5-letter code; the other types it and clicks **Join**.
-Uses PeerJS (WebRTC). Strict NATs may fail without a TURN server.
+Publish on GitHub Pages: push `index.html` + `game.js` to the repo root and enable Pages (main / root).
