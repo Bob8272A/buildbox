@@ -6,6 +6,7 @@ module.exports = defineConfig({
   timeout: 60_000,
   fullyParallel: false,
   workers: 1,
+  retries: 1,                       // software WebGL occasionally crashes a browser context
   reporter: [['list']],
   use: {
     baseURL: 'http://localhost:8130',

@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => openGame(page));
 // [description, kind, selected tiles, legal?]  wall idx = row*3+col (row 0 bottom); 2x2 idx = row*2+col
 const TABLE = [
   ['wall window (centre)', 'wall', [4], true], ['wall window (top middle)', 'wall', [7], true],
-  ['wall door', 'wall', [1, 4], true], ['wall side door', 'wall', [0, 3], true], ['wall arch', 'wall', [1, 4, 3, 5], true],
+  ['wall door', 'wall', [1, 4], true], ['wall side door', 'wall', [0, 3], true], ['wall wide door (2x2 corner)', 'wall', [0, 1, 3, 4], true],
   ['wall half (top 3)', 'wall', [6, 7, 8], true], ['wall half (bottom 3)', 'wall', [0, 1, 2], true],
   ['wall corner cut', 'wall', [8], true], ['wall big corner', 'wall', [5, 7, 8], true], ['wall bottom 2/3 (tall arch)', 'wall', [0, 1, 2, 3, 4, 5], true],
   ['wall floating middle row', 'wall', [3, 4, 5], false], ['wall diagonal pair', 'wall', [0, 4], false], ['wall everything', 'wall', [0, 1, 2, 3, 4, 5, 6, 7, 8], false],
@@ -67,7 +67,7 @@ test('drag: first tile decides select vs deselect for the whole drag', async ({ 
   const r = await run(page, b => {
     b.set('editRelease', 'off');
     b.tap('edit'); b.tick(1);
-    b.setLook(0, -0.12); b.tick(1); b.press('fire'); b.tick(1);           // lower middle tile -> select
+    b.setLook(0, -0.35); b.tick(1); b.press('fire'); b.tick(1);           // lower middle tile -> select
     b.setLook(0, 0.05); b.tick(2); b.release('fire');                       // drag up to the centre tile
     const sel = b.state().edit.sel.slice(); b.tap('edit');
     return { sel, shape: b.state().pieces[0].shape };

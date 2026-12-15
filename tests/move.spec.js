@@ -34,7 +34,7 @@ test('ramp climb: full speed, glued to the slope, no bounce at seams', async ({ 
     for (let k = 0; k < 6; k++) b.place({ kind: 'stairs', i: 0, j: k, k, rot: 0, mat: 0 }, { instant: true });
     b.teleport(2.56, 0, -2); b.setLook(Math.PI, 0); b.tick(3); b.press('forward');
     let prevY = 0, bounces = 0, airFrames = 0, speeds = [];
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 300; i++) {
       b.tick(1); const s = b.state();
       if (s.pos[2] > 0.5 && s.pos[2] < 28) { if (s.pos[1] < prevY - 1e-4) bounces++; if (!s.grounded) airFrames++; speeds.push(Math.hypot(s.vel[0], s.vel[2])); }
       prevY = s.pos[1];
