@@ -3,6 +3,7 @@ import { CONFIG, ACTIONS, SETTINGS_SCHEMA } from './config.js';
 import { PieceRenderer, hologramMaterial } from './gfx/pieces.js';
 import { World, terrainHeight } from './gfx/world.js';
 import { Character, loadCharacterAsset } from './gfx/character.js';
+import { Effects } from './gfx/fx.js';
 import {
   T, LV, DIRS, keyOf, fullShape, isEdited, rampDir, gridSize, selectionFromShape, shapeFromSelection,
   getShape, worldColliders, colliderBounds, surfAt, tileQuads, anchorsOf, isGrounded
@@ -94,6 +95,7 @@ function autoBenchmark() {
 const MAT_NAMES = ['Wood', 'Stone', 'Metal'], MAT_COL = [0xd9a566, 0x9aa3ad, 0x9aa7b4];
 const pr = new PieceRenderer(scene);
 const ghostMat = hologramMaterial();
+const fx = new Effects(scene, pr.swatches, (x, z) => terrainHeight(x, z));
 document.querySelectorAll('.mat').forEach((el, i) => el.style.backgroundImage = `url(${pr.swatches[i].toDataURL()})`);
 
 /* =====================================================================
@@ -148,7 +150,7 @@ function removePiece(p, o = {}) {
   unindexPiece(p); pr.remove(p);
   pieces.delete(p.key); byId.delete(p.id); growing.delete(p); occDirty = true;
   if (edit && edit.piece === p) closeEdit();
-  if (!o.silent) { debris(pieceCentre(p), p.d.mat, 14); sfx.break(); }
+  if (!o.silent) { fx.breakPiece(pieceCentre(p), p.d.mat, 2.5); sfx.break(p.d.mat, o.remote ? pieceCentre(p) : null); }
   if (!o.remote) netSend({ t: 'x', id: p.id });
   if (!o.noCollapse) collapseFrom(nb);
   scheduleSave();
@@ -222,52 +224,57 @@ function loadSolo() { try { (JSON.parse(localStorage.getItem(SAVE_KEY)) || []).f
 /* =====================================================================
    AUDIO + EFFECTS  (synthesised, original)
    ===================================================================== */
-let actx;
-function tone(f0, f1, dur, type = 'square', vol = 0.07, delay = 0) {
+let actx, master;
+function ctx() { if (!actx) { actx = new AudioContext(); master = actx.createGain(); master.gain.value = CONFIG.audio.master; master.connect(actx.destination); } return actx; }
+/** Output node: plain, or a 3D panner at `pos` (opponent sounds). */
+function out(pos) {
+  if (!pos) return master;
+  const p = actx.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 4; p.rolloffFactor = 1.2;
+  p.positionX.value = pos.x; p.positionY.value = pos.y; p.positionZ.value = pos.z; p.connect(master); return p;
+}
+function tone(f0, f1, dur, type = 'square', vol = 0.07, delay = 0, pos = null) {
   try {
-    actx = actx || new AudioContext();
+    ctx();
     const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + delay;
     o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur);
+    o.connect(g).connect(out(pos)); o.start(t); o.stop(t + dur);
   } catch (e) {}
 }
-function noise(dur, vol = 0.08, freq = 1200) {
+function noise(dur, vol = 0.08, freq = 1200, pos = null, type = 'lowpass', q = 0.7) {
   try {
-    actx = actx || new AudioContext();
+    ctx();
     const n = Math.floor(actx.sampleRate * dur), b = actx.createBuffer(1, n, actx.sampleRate), d = b.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 2;
     const s = actx.createBufferSource(), f = actx.createBiquadFilter(), g = actx.createGain();
-    s.buffer = b; f.type = 'lowpass'; f.frequency.value = freq; g.gain.value = vol;
-    s.connect(f).connect(g).connect(actx.destination); s.start();
+    s.buffer = b; f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.value = vol;
+    s.connect(f).connect(g).connect(out(pos)); s.start();
   } catch (e) {}
 }
+const MAT_SOUND = [  // wood, stone, metal: [noise freq, filter, thump freq]
+  [900, 'lowpass', 140], [2600, 'bandpass', 220], [3200, 'bandpass', 520],
+];
 const sfx = {
-  place: () => { tone(300, 150, 0.06, 'square', 0.05); noise(0.05, 0.05, 2500); },
-  edit: () => tone(700, 520, 0.05, 'triangle', 0.06),
-  tile: () => tone(900, 800, 0.025, 'triangle', 0.04),
+  place: (m = 0, pos) => { const [f, t, th] = MAT_SOUND[m]; noise(0.07, 0.09, f, pos, t, 1.5); tone(th * 1.4, th, 0.08, 'triangle', 0.06, 0, pos); },
+  edit: () => tone(820, 640, 0.04, 'triangle', 0.06),
+  confirm: () => { tone(620, 900, 0.05, 'triangle', 0.05); },
+  tile: () => tone(1100, 1000, 0.02, 'triangle', 0.035),
   error: () => tone(160, 120, 0.12, 'square', 0.05),
-  break: () => { noise(0.25, 0.12, 900); tone(140, 40, 0.2, 'sawtooth', 0.05); },
-  collapse: () => { noise(0.5, 0.12, 600); },
+  break: (m = 0, pos) => { const [f, t] = MAT_SOUND[m]; noise(0.32, 0.14, f * 0.8, pos, t, 0.8); tone(130, 40, 0.22, 'sawtooth', 0.05, 0, pos); },
+  collapse: () => { noise(0.6, 0.12, 500); },
   hit: () => tone(1100, 900, 0.05, 'triangle', 0.08),
-  head: () => { tone(1600, 1400, 0.05, 'triangle', 0.09); tone(2200, 2000, 0.06, 'triangle', 0.06, 0.04); },
-  shot: w => w === 'pump' ? (noise(0.3, 0.2, 1500), tone(120, 50, 0.25, 'sawtooth', 0.06)) : (noise(0.08, 0.1, 3000), tone(500, 120, 0.07, 'sawtooth', 0.04)),
-  swing: () => noise(0.08, 0.04, 2000),
+  head: () => { tone(1800, 1700, 0.05, 'sine', 0.12); tone(2700, 2600, 0.09, 'sine', 0.09, 0.045); },
+  shot: (w, pos) => w === 'pump' ? (noise(0.32, 0.22, 1600, pos), tone(110, 45, 0.28, 'sawtooth', 0.07, 0, pos))
+    : w === 'smg' ? (noise(0.05, 0.09, 4200, pos), tone(700, 200, 0.045, 'square', 0.03, 0, pos))
+      : (noise(0.08, 0.11, 3000, pos), tone(480, 120, 0.07, 'sawtooth', 0.045, 0, pos)),
+  swing: pos => noise(0.08, 0.05, 2200, pos, 'bandpass', 1),
   harvest: () => tone(420, 380, 0.06, 'triangle', 0.06),
-  reload: () => tone(250, 320, 0.12, 'triangle', 0.05),
+  reload: () => { noise(0.04, 0.06, 3000, null, 'bandpass', 4); tone(260, 330, 0.1, 'triangle', 0.04, 0.12); },
+  step: (surf, pos) => { const s = surf < 0 ? [600, 'lowpass'] : MAT_SOUND[surf]; noise(0.05, surf < 0 ? 0.035 : 0.05, s[0] * 0.7, pos, s[1], 1.2); },
+  land: (surf, pos) => { noise(0.12, 0.09, surf === 2 ? 1800 : 500, pos); tone(90, 50, 0.12, 'sine', 0.08, 0, pos); },
 };
 // pooled debris + tracers (shared materials, no per-particle allocation)
-const debrisG = new THREE.BoxGeometry(0.2, 0.2, 0.2);
-const debrisM = MAT_COL.map(c => new THREE.MeshStandardMaterial({ color: c }));
-const debrisPool = [], liveDebris = [];
-function debris(pos, m, n = 10) {
-  for (let i = 0; i < n; i++) {
-    const mesh = debrisPool.pop() || new THREE.Mesh(debrisG);
-    mesh.material = debrisM[m]; mesh.scale.setScalar(1);
-    mesh.position.copy(pos).add(new THREE.Vector3(rnd(-1.5, 1.5), rnd(-1, 1), rnd(-1.5, 1.5)));
-    scene.add(mesh); liveDebris.push({ mesh, v: new THREE.Vector3(rnd(-4, 4), rnd(2, 7), rnd(-4, 4)), life: 0.7 });
-  }
-}
+function debris(pos, m) { fx.breakPiece(pos, m); }
 const tracerG = new THREE.BoxGeometry(0.035, 0.035, 1), tracerM = new THREE.MeshBasicMaterial({ color: 0xfff0a0, transparent: true, opacity: 0.85 });
 const tracerPool = [], liveTracers = [];
 function tracer(a, b) {
@@ -275,12 +282,9 @@ function tracer(a, b) {
   m.scale.set(1, 1, a.distanceTo(b)); m.position.copy(a).lerp(b, 0.5); m.lookAt(b); scene.add(m);
   liveTracers.push({ mesh: m, life: CONFIG.fx.tracerTime });
 }
-function fallChunks(p) { debris(pieceCentre(p), p.d.mat, 8); }
+function fallChunks(p) { fx.breakPiece(pieceCentre(p), p.d.mat, 2.5); }
 function tickFx(dt) {
-  for (let i = liveDebris.length - 1; i >= 0; i--) {
-    const f = liveDebris[i]; f.life -= dt; f.v.y -= 20 * dt; f.mesh.position.addScaledVector(f.v, dt); f.mesh.rotation.x += dt * 6; f.mesh.scale.setScalar(Math.max(0.01, f.life / 0.7));
-    if (f.life <= 0) { scene.remove(f.mesh); debrisPool.push(f.mesh); liveDebris.splice(i, 1); }
-  }
+  fx.update(dt);
   for (let i = liveTracers.length - 1; i >= 0; i--) {
     const f = liveTracers[i]; f.life -= dt;
     if (f.life <= 0) { scene.remove(f.mesh); tracerPool.push(f.mesh); liveTracers.splice(i, 1); }
@@ -331,7 +335,7 @@ let slot = 'pickaxe';            // 'pickaxe' | weapon id
 let lastWeapon = 'pickaxe', piece = 'wall', matIdx = 0, rotOff = 0, equipT = 0;
 const P = { x: 0, y: 0, z: 10, vx: 0, vz: 0, vy: 0, ground: true, groundPiece: null, hp: 100, sh: 100, dead: false, deadT: 0, fallTop: 0, sprinting: false };
 let Hcur = PL.height, slideT = 0, mantle = null, aimingNow = false;
-let firingT = 0, lastActionT = 0, camLag = 0, charYaw = 0, camDist = CAM.distance, act = 0, roundOver = false, firePress = false, crouchPress = false;
+let menuOrbit = 0, hudHp = 100, hudSh = 100, stepT = 0, firingT = 0, lastActionT = 0, camLag = 0, charYaw = 0, camDist = CAM.distance, act = 0, roundOver = false, firePress = false, crouchPress = false;
 let versus = false, isHost = false, myScore = 0, oppScore = 0;
 let edit = null;
 const lookDir = new THREE.Vector3(), rightV = new THREE.Vector3();
@@ -611,6 +615,7 @@ function updatePlayer(dt) {
         if (-P.vy > 6) camLag = Math.min(CAM.landLagMax, -P.vy * CAM.landLagPerSpeed);
         if (settings.fallDamage && drop > MV.fallSafeLevels * LV) takeDamage(Math.round((drop - MV.fallSafeLevels * LV) / LV * MV.fallDamagePerLevel), 'fall');
       }
+      if (!wasGround && -P.vy > 5) sfx.land(g.p ? g.p.d.mat : -1);
       P.y = g.h; P.vy = 0; P.ground = true; P.groundPiece = g.p; P.fallTop = P.y;
     } else P.y = ny;
   } else {
@@ -690,7 +695,7 @@ function tryPlace() {
   if (!p) return false;
   netSend({ t: 'p', id: p.id, d: p.d, ts: p.ts, owner: p.owner });
   me.gesture('build'); netSend({ t: 'gest', k: 'build' });
-  sfx.place(); updateMatsHud(); scheduleSave();
+  sfx.place(p.d.mat); updateMatsHud(); scheduleSave();
   gatherNear(); unstick();
   if (settings.resetChoice) { piece = 'wall'; renderHotbar(); }
   return true;
@@ -701,7 +706,7 @@ function tryRepair() {
   const cost = Math.max(1, Math.ceil((p.maxHp - p.hp) / p.maxHp * BLD.repairCostFull));
   if (mats[p.d.mat] < cost) { sfx.error(); return; }
   mats[p.d.mat] -= cost; updateMatsHud();
-  p.repair = p.maxHp - p.hp; p.repairRate = p.repair / BLD.repairTime; growing.add(p); sfx.place();
+  p.repair = p.maxHp - p.hp; p.repairRate = p.repair / BLD.repairTime; growing.add(p); sfx.place(p.d.mat);
 }
 
 /* ---------- debug grid ---------- */
@@ -805,6 +810,7 @@ function confirmEdit() {
   if (!res.ok) { sfx.error(); flashT = 0.25; return false; }
   if (edit.pre) preShape[edit.d.kind] = res.shape === fullShape(edit.d) ? null : res.shape;
   else if (edit.piece && res.shape !== edit.piece.d.shape) applyShape(edit.piece, res.shape);
+  sfx.confirm();
   closeEdit();
   return true;
 }
@@ -889,7 +895,8 @@ function fireGun() {
         total += w.damage * (isHead ? w.headMult : 1) * fall(t); head = head || isHead;
       }
     }
-    if (!hitPlayer && hit && hit.piece) { pieceDmg.set(hit.piece, (pieceDmg.get(hit.piece) || 0) + w.buildDamage * fall(dist)); pieceHitPoint = hit.point; }
+    if (!hitPlayer && hit && hit.piece) { pieceDmg.set(hit.piece, (pieceDmg.get(hit.piece) || 0) + w.buildDamage * fall(dist)); pieceHitPoint = hit.point; if (n < 3) fx.impact(hit.point, hit.piece.d.mat); }
+    else if (!hitPlayer && hit && n < 2) fx.impact(hit.point, -1);
     const end = camera.position.clone().addScaledVector(dir, dist); ends.push(end); tracer(muzzle, end);
   }
   pieceDmg.forEach((d, p) => damagePiece(p, d));
@@ -901,7 +908,7 @@ function fireGun() {
     $('#hitm').classList.toggle('head', head); $('#hitm').style.opacity = 1; setTimeout(() => $('#hitm').style.opacity = 0, 120);
     head ? sfx.head() : sfx.hit();
   }
-  sfx.shot(id); muzzleFlash(muzzle);
+  sfx.shot(id); muzzleFlash(muzzle, id === 'pump'); fx.shell(muzzle.clone().addScaledVector(rightV, -0.15), rightV);
   shake = Math.max(shake, w.shake);
   netSend({ t: 'shot', w: id, a: muzzle.toArray(), b: ends.map(e => e.toArray()) });
   firingT = 0.15; pitch += w.pellets > 1 ? 0.03 : 0.006;
@@ -909,7 +916,7 @@ function fireGun() {
 }
 const flash = new THREE.PointLight(0xffd27a, 0, 6); scene.add(flash);
 let flashLife = 0;
-function muzzleFlash(pos) { flash.position.copy(pos); flash.intensity = 6; flashLife = CONFIG.fx.muzzleFlashTime; }
+function muzzleFlash(pos, big) { flash.position.copy(pos); flash.intensity = 6; flashLife = CONFIG.fx.muzzleFlashTime; fx.flash(pos, big ? 0.9 : 0.55); }
 function swingPickaxe() {
   me.gesture('swing'); netSend({ t: 'gest', k: 'swing' }); sfx.swing();
   const reach = camDist + CONFIG.combat.pickaxe.reach;
@@ -1020,8 +1027,7 @@ function respawn() {
 }
 function updateHud() {
   $('#vs').style.display = versus ? 'block' : 'none';
-  $('#hpFill').style.width = Math.max(0, P.hp) + '%'; $('#hpText').textContent = Math.max(0, Math.ceil(P.hp));
-  $('#shFill').style.width = Math.max(0, P.sh) + '%'; $('#shText').textContent = Math.max(0, Math.ceil(P.sh));
+  $('#hpFill').style.width = Math.max(0, P.hp) + '%'; $('#shFill').style.width = Math.max(0, P.sh) + '%';
   $('#score').textContent = `YOU ${myScore}  –  ${oppScore} OPP`;
 }
 function onElimination(iWon) {
@@ -1075,14 +1081,14 @@ function onData(m) {
       const ex = pieces.get(keyOf(m.d));
       const ts = toLocal(m.ts);
       if (ex) { if (ex.world || ex.ts < ts || (ex.ts === ts && ex.owner < m.owner)) break; removePiece(ex, { remote: true, silent: true, noCollapse: true }); }
-      placePiece(m.d, { id: m.id, owner: m.owner, ts });
+      placePiece(m.d, { id: m.id, owner: m.owner, ts }); sfx.place(m.d.mat, new THREE.Vector3(m.d.i * T + T / 2, m.d.k * LV + 1, m.d.j * T + T / 2));
       break;
     }
     case 'x': { const p = byId.get(m.id); if (p) removePiece(p, { remote: true }); break; }
     case 'd': { const p = byId.get(m.id); if (p) damagePiece(p, m.dmg, { remote: true }); break; }
     case 'e': { const p = byId.get(m.id); if (p) applyShape(p, m.shape, { remote: true }); break; }
     case 'gest': remote.gesture(m.k); break;
-    case 'shot': { const a = new THREE.Vector3(...m.a); m.b.forEach(b => tracer(a, new THREE.Vector3(...b))); sfx.shot(m.w); break; }
+    case 'shot': { const a = new THREE.Vector3(...m.a); m.b.forEach(b => tracer(a, new THREE.Vector3(...b))); sfx.shot(m.w, a); fx.flash(a, m.w === 'pump' ? 0.9 : 0.55); break; }
     case 'hit': takeDamage(m.dmg); break;
     case 'dead': onElimination(true); break;
   }
@@ -1254,8 +1260,13 @@ function step(dt, draw = true) {
   armLen = hitD < armLen ? hitD : armLen + (hitD - armLen) * (1 - Math.exp(-dt / CAM.springOut));   // snap in, ease out
   const use = Math.min(armLen, dl);
   camera.position.copy(pivot).addScaledVector(toCam, use); camera.position.y = Math.max(camera.position.y, terrainHeight(camera.position.x, camera.position.z) + 0.3);
+  if (!locked) {                                                   // menu: slow orbit around the player
+    menuOrbit += dt * 0.12;
+    camera.position.set(P.x + Math.cos(menuOrbit) * 17, P.y + 7, P.z + Math.sin(menuOrbit) * 17);
+    camera.lookAt(P.x, P.y + 2, P.z); camera.rotation.order = 'YXZ'; pitch = clamp(pitch, -CAM.pitchLimit, CAM.pitchLimit);
+  }
   shake = Math.max(0, shake - shake * CONFIG.fx.shakeDecay * dt);
-  camera.rotation.set(pitch + rnd(-shake, shake), yaw + rnd(-shake, shake), 0);
+  if (locked) camera.rotation.set(pitch + rnd(-shake, shake), yaw + rnd(-shake, shake), 0);
 
   // character
   const moving = Math.hypot(P.vx, P.vz) > 0.5;
@@ -1266,6 +1277,8 @@ function step(dt, draw = true) {
   { let df = target - charYaw; df = Math.atan2(Math.sin(df), Math.cos(df)); charYaw += df * (1 - Math.exp(-dt / CAM.turnTime)); }
   me.g.position.set(P.x, P.y, P.z); me.g.rotation.y = charYaw; me.g.visible = use > 0.8;
   firingT = Math.max(0, firingT - dt);
+  stepT -= dt * speed; if (P.ground && speed > 1.5 && stepT <= 0) { stepT = CONFIG.audio.stepEvery; sfx.step(P.groundPiece ? P.groundPiece.d.mat : -1); }
+  if (actx) { const L = actx.listener, c = camera.position; if (L.positionX) { L.positionX.value = c.x; L.positionY.value = c.y; L.positionZ.value = c.z; L.forwardX.value = lookDir.x; L.forwardY.value = lookDir.y; L.forwardZ.value = lookDir.z; } }
   animChar(me, speed, dt, Hcur / PL.height, { yaw: charYaw, vx: P.vx, vz: P.vz, grounded: P.ground, vy: P.vy, sliding: slideT > 0, mantling: !!mantle, pitch, dead: P.dead, firing: firingT > 0 });
 
   // remote
@@ -1310,6 +1323,8 @@ function step(dt, draw = true) {
   world.update(dt, tmpV.set(P.x, P.y, P.z));
   if (occDirty) { occDirty = false; world.setOccupancy([...byId.values()].filter(p => p.d.k === 0 && p.d.kind !== 'wall').map(p => [p.d.i, p.d.j])); }
   updateBuildHp();
+  hudHp += (Math.max(0, P.hp) - hudHp) * Math.min(1, dt * 10); hudSh += (Math.max(0, P.sh) - hudSh) * Math.min(1, dt * 10);
+  $('#hpText').textContent = Math.round(hudHp); $('#shText').textContent = Math.round(hudSh);
   simTime += dt; pr.update(dt, simTime); ghostMat.uniforms.uTime.value = simTime;
   $('#info').textContent = `${byId.size} pieces · ${fps} fps`;
   if (draw) world.render();
@@ -1318,7 +1333,12 @@ function step(dt, draw = true) {
 /* =====================================================================
    BOOT
    ===================================================================== */
-if (!settings.preset || settings.preset === 'auto') autoBenchmark(); applyGraphics(); resetMats(); setMat(0); loadSolo(); respawn(); syncHeld(); quickHelp(); updateHud();
+if (DEBUG && (!settings.preset || settings.preset === 'auto')) settings.preset = 'low';   // tests: no benchmark
+if (!settings.preset || settings.preset === 'auto') {
+  settings.preset = 'medium';                                   // safe default until the benchmark has run
+  const run = manager.onLoad; manager.onLoad = () => { run(); setTimeout(() => { autoBenchmark(); applyGraphics(); }, 300); };
+}
+applyGraphics(); resetMats(); setMat(0); loadSolo(); respawn(); syncHeld(); quickHelp(); updateHud();
 $('#info').style.display = settings.showFps ? 'block' : 'none';
 { const j = new URLSearchParams(location.search).get('join'); if (j) { $('#joinCode').value = j; join(j); } }
 if (DEBUG) {

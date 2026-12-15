@@ -6,10 +6,10 @@ test('host + join: builds, edits, damage and rounds stay in sync', async ({ brow
   test.setTimeout(120_000);
   const hostCtx = await browser.newContext(), guestCtx = await browser.newContext();
   const host = await hostCtx.newPage(), guest = await guestCtx.newPage();
-  await host.goto('/?debug'); await host.waitForFunction(() => !!window.__bb);
+  await host.goto('/?debug', { waitUntil: 'domcontentloaded' }); await host.waitForFunction(() => !!window.__bb);
   await host.click('#hostBtn');
   const code = await host.locator('.code').textContent({ timeout: 30_000 });
-  await guest.goto(`/?debug&join=${code}`);
+  await guest.goto(`/?debug&join=${code}`, { waitUntil: 'domcontentloaded' });
   await guest.waitForFunction(() => /Connected/.test(document.querySelector('#status').innerText), null, { timeout: 30_000 });
   for (const p of [host, guest]) await p.evaluate(() => { __bb.start(); });
   const settle = () => Promise.all([host.waitForTimeout(800)]);

@@ -2,7 +2,7 @@
 const T = 5.12, LV = 3.84;
 
 async function openGame(page, extra = '') {
-  await page.goto(`/?debug${extra}`);
+  await page.goto(`/?debug${extra}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!window.__bb, null, { timeout: 30_000 });
   await page.evaluate(() => { localStorage.clear(); __bb.start(); __bb.pause(true); __bb.clear(); });
 }

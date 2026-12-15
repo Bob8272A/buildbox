@@ -144,6 +144,8 @@ export const CONFIG = {
     gradeSaturation: 1.16, gradeContrast: 1.05, gradeWarmth: 0.035, vignette: 0.35,
   },
 
+  audio: { master: 0.9, stepEvery: 2.2 },   // stepEvery: metres between footsteps
+
   fx: {
     damageNumberTime: 0.8,
     muzzleFlashTime: 0.05,

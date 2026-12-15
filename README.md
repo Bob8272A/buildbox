@@ -5,8 +5,11 @@ Browser 3D building sandbox + 1v1 box fights (peer-to-peer, no server). Unoffici
 - `index.html` – page, CSS, HUD and menus
 - `config.js` – **every tunable number** (grid, movement, camera, build HP, weapons, net), default keybinds and the settings list
 - `shapes.js` – piece shapes, edit grids and legality, geometry, colliders, support graph
-- `game.js` – rendering, input, physics, building, editing, combat, 1v1 networking, HUD, settings UI
-- `NOTES.md` – architecture notes · `TESTING.md` – test checklist and results
+- `game.js` – input, physics, building, editing, combat, 1v1 networking, HUD, settings UI, `?debug` test API
+- `gfx/pieces.js` – batched build-piece rendering + piece shaders · `gfx/world.js` – sky, terrain, grass, props, shadows, post FX, presets · `gfx/character.js` – animated character · `gfx/fx.js` – pooled particles
+- `assets/` – CC0 HDRI, terrain textures and character model (see `assets/CREDITS.md`)
+- `tests/` – Playwright suites (dev only: `npm install && npx playwright install chromium && npx playwright test`)
+- `NOTES.md` – architecture notes · `TESTING.md` – earlier manual checklist · `CHANGELOG.md` – latest changes
 
 ## Default controls (all rebindable in Settings → Keybinds)
 | | |

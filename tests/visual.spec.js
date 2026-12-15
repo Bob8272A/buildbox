@@ -6,7 +6,7 @@ const tag = process.env.SHOT_TAG || 'latest';
 const shot = (page, name) => page.screenshot({ path: `tests/screenshots/${tag}/${name}.png` });
 
 test('menu', async ({ page }) => {
-  await page.goto('/?debug'); await page.waitForFunction(() => !!window.__bb); await page.waitForTimeout(1500);
+  await page.goto('/?debug', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.__bb); await page.waitForTimeout(1500);
   await shot(page, 'menu');
 });
 
