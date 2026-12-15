@@ -32,7 +32,7 @@ export const CONFIG = {
     sprintMultiplier: 1.3,
     crouchMultiplier: 0.6,
     adsMultiplier: 0.6,
-    groundAccel: 16,          // higher = snappier start/stop
+    groundAccel: 45,          // higher = snappier start/stop (near-instant like the BR builder)
     airAccel: 3.5,            // air control
     jumpHeight: 1.5,          // m (about 40% of a wall)
     gravityUp: 26,            // gravity while rising (quick rise)
@@ -65,6 +65,10 @@ export const CONFIG = {
     collisionPadding: 0.25,
     minDistance: 0.4,
     pitchLimit: 1.45,
+    turnTime: 0.035,          // character turn smoothing (~0.1 s to 95%)
+    adsTime: 0.15,            // time to zoom in/out
+    springOut: 0.12,          // camera arm eases back out after a collision (snaps in instantly)
+    landLagTime: 0.12, landLagMax: 0.18, landLagPerSpeed: 0.012,
   },
 
   build: {
@@ -81,6 +85,7 @@ export const CONFIG = {
     equipTime: 0.15,
     repairTime: 1.0,
     repairCostFull: 10,       // materials to repair a piece from 0 to full
+    collapseDelay: 0.15,      // unsupported pieces fall this long after losing support
   },
 
   // [startHP, maxHP, secondsToFull] per material: wood, stone, metal
@@ -186,7 +191,7 @@ export const SETTINGS_SCHEMA = [
   ['Building', 'resetChoice', 'Reset building choice (back to Wall after placing)', 'toggle', false],
   ['Building', 'disablePreEdit', 'Disable pre-edit', 'toggle', false],
   ['Building', 'buildSens', 'Build mode sensitivity multiplier', 'range', 1, [0.2, 3, 0.05]],
-  ['Building', 'editSens', 'Edit mode sensitivity multiplier', 'range', 1, [0.2, 3, 0.05]],
+  ['Building', 'editSens', 'Edit mode sensitivity multiplier', 'range', 0.8, [0.2, 3, 0.05]],
   ['Building', 'showGrid', 'Show build grid', 'toggle', false],
   ['Building', 'showBuildHp', 'Show structure HP', 'toggle', true],
 

@@ -286,17 +286,30 @@ function removePiece(p, o = {}) {
   scheduleSave();
 }
 /** Structural integrity: every component reachable from `starts` with no grounded piece collapses. */
+const collapsing = [];
+function tickCollapse(dt) {
+  let any = false;
+  for (let i = collapsing.length - 1; i >= 0; i--) {
+    const c = collapsing[i]; c.t -= dt;
+    if (c.t <= 0) { collapsing.splice(i, 1); if (byId.has(c.p.id)) { fallChunks(c.p); removePiece(c.p, { remote: true, silent: true, noCollapse: true }); any = true; } }
+  }
+  if (any) sfx.collapse();
+}
 function collapseFrom(starts) {
   const done = new Set();
   for (const s of starts) {
-    if (done.has(s) || !byId.has(s.id)) continue;
+    if (done.has(s) || !byId.has(s.id) || s.collapsing) continue;
     const comp = [s], seen = new Set([s]); let grounded = false;
     for (let q = 0; q < comp.length; q++) {
       const p = comp[q]; if (p.world || isGrounded(p.d)) grounded = true;
       neighbours(p).forEach(n => { if (!seen.has(n)) { seen.add(n); comp.push(n); } });
     }
     comp.forEach(p => done.add(p));
-    if (!grounded) { comp.forEach(p => { debris(pieceCentre(p), p.d.mat, 6); removePiece(p, { remote: true, silent: true, noCollapse: true }); }); sfx.collapse(); }
+    if (!grounded) comp.forEach(p => {
+      if (p.collapsing) return;
+      p.collapsing = true; p.anchors.forEach(a => anchorIndex.get(a)?.delete(p)); p.anchors = [];
+      collapsing.push({ p, t: BLD.collapseDelay });
+    });
   }
 }
 function supported(d) { return isGrounded(d) || anchorsOf(d).some(a => anchorIndex.get(a)?.size > 0); }
@@ -318,13 +331,14 @@ function applyShape(p, shape, o = {}) {
 }
 function tickPieces(dt) {
   for (const p of growing) {
-    if (p.gain > 0) { const g = Math.min(p.gain, p.rate * dt); p.hp += g; p.gain -= g; }
+    if (p.gain > 0) { const g = Math.min(p.gain, p.rate * dt); p.hp = Math.min(p.maxHp, p.hp + g); p.gain -= g; if (p.gain < 1e-6) p.gain = 0; }
     if (p.repair > 0) { const g = Math.min(p.repair, p.repairRate * dt); p.hp = Math.min(p.maxHp, p.hp + g); p.repair -= g; }
     setLook(p);
     if (p.gain <= 0 && p.repair <= 0) growing.delete(p);
   }
 }
 function clearAll() {
+  collapsing.length = 0;
   [...byId.values()].forEach(p => { unindexPiece(p); scene.remove(p.mesh); });
   pieces.clear(); byId.clear(); meshList.length = 0; cellIndex.clear(); anchorIndex.clear(); growing.clear(); closeEdit();
 }
@@ -392,6 +406,7 @@ function tracer(a, b) {
   m.scale.set(1, 1, a.distanceTo(b)); m.position.copy(a).lerp(b, 0.5); m.lookAt(b); scene.add(m);
   liveTracers.push({ mesh: m, life: CONFIG.fx.tracerTime });
 }
+function fallChunks(p) { debris(pieceCentre(p), p.d.mat, 8); }
 function tickFx(dt) {
   for (let i = liveDebris.length - 1; i >= 0; i--) {
     const f = liveDebris[i]; f.life -= dt; f.v.y -= 20 * dt; f.mesh.position.addScaledVector(f.v, dt); f.mesh.rotation.x += dt * 6; f.mesh.scale.setScalar(Math.max(0.01, f.life / 0.7));
@@ -472,13 +487,13 @@ let remote = null;
    STATE + INPUT
    ===================================================================== */
 const down = new Set();
-let locked = false, fallbackLock = false, yaw = 0, pitch = -0.15;
+let locked = false, gameStarted = false, yaw = 0, pitch = -0.15;
 let mode = 'combat';             // 'combat' | 'build'
 let slot = 'pickaxe';            // 'pickaxe' | weapon id
 let lastWeapon = 'pickaxe', piece = 'wall', matIdx = 0, rotOff = 0, equipT = 0;
 const P = { x: 0, y: 0, z: 10, vx: 0, vz: 0, vy: 0, ground: true, groundPiece: null, hp: 100, sh: 100, dead: false, deadT: 0, fallTop: 0, sprinting: false };
 let Hcur = PL.height, slideT = 0, mantle = null, aimingNow = false;
-let charYaw = 0, camDist = CAM.distance, act = 0, roundOver = false, firePress = false, crouchPress = false;
+let lastActionT = 0, camLag = 0, charYaw = 0, camDist = CAM.distance, act = 0, roundOver = false, firePress = false, crouchPress = false;
 let versus = false, isHost = false, myScore = 0, oppScore = 0;
 let edit = null;
 const lookDir = new THREE.Vector3(), rightV = new THREE.Vector3();
@@ -502,7 +517,7 @@ function setSlot(s) {
   if (s !== slot || mode !== 'combat') { equipT = BLD.equipTime; reloadT = 0; }
   slot = s; lastWeapon = s; setMode('combat');
 }
-function setPiece(k) { piece = k; if (mode !== 'build') setMode('build'); else { if (edit) closeEdit(); renderHotbar(); } }
+function setPiece(k) { piece = k; if (mode !== 'build') setMode('build'); else { if (edit) closeEdit(); renderHotbar(); } updateGhost(); }
 function setMat(i) { matIdx = i; updateMatsHud(); }
 
 function trigger(a) {
@@ -550,6 +565,7 @@ addEventListener('blur', () => down.clear());
 addEventListener('mousemove', e => {
   if (!locked) return;
   const mult = aimingNow ? settings.adsSens : edit ? settings.editSens : mode === 'build' ? settings.buildSens : 1;
+  if (Math.abs(e.movementX) > 300 || Math.abs(e.movementY) > 300) return;   // browser pointer-lock spike
   const k = 0.0022 * mult;
   yaw -= e.movementX * k * settings.sensX;
   pitch = clamp(pitch - e.movementY * k * settings.sensY * (settings.invertY ? -1 : 1), -CAM.pitchLimit, CAM.pitchLimit);
@@ -581,18 +597,22 @@ addEventListener('resize', () => {
 
 const overlay = $('#overlay');
 function setLocked(v) { locked = v; overlay.classList.toggle('hidden', v); if (!v) { down.clear(); if (edit) closeEdit(); } }
-document.addEventListener('pointerlockchange', () => { if (!fallbackLock) setLocked(document.pointerLockElement === canvas); });
-const lockFail = () => { if (locked) return; fallbackLock = true; setLocked(true); toast('Pointer lock unavailable – plain mouse look (Esc for menu)'); };
+document.addEventListener('pointerlockchange', () => {
+  const on = document.pointerLockElement === canvas;
+  setLocked(on);
+  if (on) { gameStarted = true; $('#lockMsg').textContent = ''; }
+  else if (gameStarted) { $('#lockMsg').textContent = 'Mouse released – click RESUME to lock the mouse and keep playing.'; $('#playBtn').textContent = versus ? 'FIGHT!' : 'RESUME'; }
+});
+const lockFail = () => { $('#lockMsg').textContent = 'Your browser refused to lock the mouse. Click RESUME again (click inside the game window first if it keeps failing).'; setLocked(false); };
 document.addEventListener('pointerlockerror', () => lockFail());
 function requestLock() {
-  fallbackLock = false;
+  down.clear(); firePress = false;
   const plain = () => { try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(lockFail); } catch (e) { lockFail(); } };
   if (settings.rawInput) {
     try { const p = canvas.requestPointerLock({ unadjustedMovement: true }); if (p && p.catch) p.catch(plain); } catch (e) { plain(); }
   } else plain();
 }
 $('#playBtn').addEventListener('click', requestLock);
-addEventListener('keydown', e => { if (e.code === 'Escape' && fallbackLock && !listening) { setLocked(false); fallbackLock = false; } });
 let toastT = 0;
 function toast(msg, ms = 2200) { const t = $('#toast'); t.textContent = msg; t.style.opacity = 1; clearTimeout(toastT); toastT = setTimeout(() => t.style.opacity = 0, ms); }
 
@@ -750,6 +770,7 @@ function updatePlayer(dt) {
     if (g.h > -Infinity) {
       if (!wasGround) {
         const drop = P.fallTop - g.h;
+        if (-P.vy > 6) camLag = Math.min(CAM.landLagMax, -P.vy * CAM.landLagPerSpeed);
         if (settings.fallDamage && drop > MV.fallSafeLevels * LV) takeDamage(Math.round((drop - MV.fallSafeLevels * LV) / LV * MV.fallDamagePerLevel), 'fall');
       }
       P.y = g.h; P.vy = 0; P.ground = true; P.groundPiece = g.p; P.fallTop = P.y;
@@ -790,10 +811,12 @@ function targetFor(kind) {
     d.k = b.k + (pitch > BLD.wallLookUp ? 1 : pitch < BLD.wallLookDown ? -1 : 0);
     const dist = e.o === 'x' ? Math.abs(P.z - e.j * T) : Math.abs(P.x - e.i * T);
     if (!b.ramp && (dist < BLD.edgeHug || pieces.has(keyOf(d)))) { if (e.o === 'x') d.j += e.n[1]; else d.i += e.n[0]; }
+  } else if (kind === 'stairs') {
+    // ramp: own cell at foot level rising away; in the air, the cell under your feet; blocked -> cell in front
+    if (!b.ramp && !P.ground) { d.i = Math.floor(P.x / T); d.j = Math.floor(P.z / T); d.k = Math.floor(Math.max(0, P.y) / LV); }
+    if (!b.ramp && pieces.has(keyOf({ ...d, shape: 0 }))) { d.i += DIRS[f][0]; d.j += DIRS[f][1]; }
   } else {
-    const look = kind === 'stairs'
-      ? (b.ramp || pitch < BLD.rampLookDown ? 'here' : 'front')
-      : (pitch < BLD.floorLookDown ? 'here' : pitch > BLD.floorLookUp ? 'up' : 'front');
+    const look = pitch < BLD.floorLookDown ? 'here' : pitch > BLD.floorLookUp ? 'up' : 'front';
     if (look === 'front' && !b.ramp) { d.i += DIRS[f][0]; d.j += DIRS[f][1]; }
     if (look === 'up') d.k += 1;
   }
@@ -820,7 +843,10 @@ function updateGhost() {
   ghost.material = planBad ? ghostBad : ghostOK; ghost.visible = true;
 }
 function tryPlace() {
-  if (!plan || planBad || (edit && edit.pre)) return false;
+  if (edit && edit.pre) return false;
+  if (mode !== 'build' || !locked || P.dead) return false;
+  plan = targetFor(piece); planBad = placeCheck(plan);          // always the selected piece, this frame
+  if (planBad) return false;
   mats[plan.mat] -= BLD.pieceCost;
   const p = placePiece(plan);
   if (!p) return false;
@@ -862,9 +888,13 @@ const tileMats = {
   hov: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
   bad: new THREE.MeshBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false }),
 };
+/** Distance along the aim ray where the player is; hits closer than this are behind the player. */
+function aimStart(dir = lookDir) { return Math.max(0, tmpV.set(P.x, P.y + 1.4, P.z).sub(camera.position).dot(dir) - R); }
+const tmpV = new THREE.Vector3();
 function aimHit(range) {
-  raycaster.set(camera.position, lookDir); raycaster.far = range;
+  raycaster.set(camera.position, lookDir); raycaster.far = range; raycaster.near = aimStart();
   const h = raycaster.intersectObjects(meshList, false)[0];
+  raycaster.near = 0;
   if (!h) return null;
   return { piece: h.object.userData.piece, point: h.point, dist: h.distance };
 }
@@ -879,13 +909,13 @@ function pieceBox(d) {
 }
 function editTarget() {
   const range = camDist + BLD.editRangeTiles * T + 1, chest = new THREE.Vector3(P.x, P.y + 1.2, P.z);
-  const h = aimHit(range);
+  const h = aimHit(range), tMin = aimStart();
   let best = h ? { p: h.piece, t: h.dist } : null;
   const seen = new Set(), ci = Math.floor(P.x / T), cj = Math.floor(P.z / T);
   for (let x = ci - 2; x <= ci + 2; x++) for (let z = cj - 2; z <= cj + 2; z++) cellIndex.get(cellKey(x, z))?.forEach(p => {
     if (seen.has(p)) return; seen.add(p);
     const [mn, mx] = pieceBox(p.d), t = rayBox(camera.position, lookDir, mn, mx);
-    if (t !== null && t < range && (!best || t < best.t - 0.01)) best = { p, t };
+    if (t !== null && t >= tMin && t < range && (!best || t < best.t - 0.01)) best = { p, t };
   });
   if (!best) return null;
   const point = camera.position.clone().addScaledVector(lookDir, best.t);
@@ -982,8 +1012,8 @@ function startReload() {
   reloadT = w.reload; sfx.reload(); updateAmmo();
 }
 function worldHit(dir, range) {
-  raycaster.set(camera.position, dir); raycaster.far = range;
-  const h = raycaster.intersectObjects(meshList, false)[0];
+  raycaster.set(camera.position, dir); raycaster.far = range; raycaster.near = aimStart(dir);
+  const h = raycaster.intersectObjects(meshList, false)[0]; raycaster.near = 0;
   let best = h ? { dist: h.distance, piece: h.object.userData.piece, point: h.point } : null;
   if (dir.y < -1e-4) { const t = -(camera.position.y + 0.02) / dir.y; if (t > 0 && t < range && (!best || t < best.dist)) best = { dist: t, piece: null, point: camera.position.clone().addScaledVector(dir, t) }; }
   return best;
@@ -1267,8 +1297,8 @@ function updateBuildHp() {
   if (!h || h.piece.world) { el.style.display = 'none'; return; }
   const p = h.piece;
   el.style.display = 'block';
-  el.querySelector('i').style.width = (100 * Math.max(0, p.hp) / p.maxHp) + '%';
-  el.querySelector('span').textContent = `${Math.ceil(p.hp)} / ${p.maxHp}${p.gain > 0 ? ' ▲' : ''}`;
+  el.querySelector('i').style.width = (100 * clamp(p.hp / p.maxHp, 0, 1)) + '%';
+  el.querySelector('span').textContent = `${Math.max(0, Math.min(p.maxHp, Math.round(p.hp)))} / ${p.maxHp}${p.gain > 0 ? ' ▲' : ''}`;
 }
 
 /* =====================================================================
@@ -1343,6 +1373,11 @@ function frame(now) {
   lastFrame = now;
   const dt = Math.min((now - last) / 1000, 0.05); last = now;
   fpsT += dt; fpsN++; if (fpsT > 0.5) { fps = Math.round(fpsN / fpsT); fpsT = fpsN = 0; }
+  if (!paused) step(dt);
+}
+let paused = false, armLen = CAM.distance;
+/** One simulation + render step. The rAF loop calls this; ?debug tests can call it directly via __bb.tick(). */
+function step(dt) {
 
   aimingNow = locked && !P.dead && mode === 'combat' && !!WEAPONS[slot] && isDown('aim') && equipT <= 0;
   const speed = updatePlayer(dt);
@@ -1350,30 +1385,35 @@ function frame(now) {
   if (reloadT > 0) { reloadT -= dt; if (reloadT <= 0) { reloadT = 0; if (WEAPONS[slot]) ammo[slot] = WEAPONS[slot].mag; updateAmmo(); } }
   if (equipT > 0) equipT -= dt;
   bloom = Math.max(0, bloom - (WEAPONS[slot]?.bloomRecovery || 0.1) * dt);
-  tickPieces(dt);
+  tickPieces(dt); tickCollapse(dt);
 
   // camera
   const camT = aimingNow ? CAM.adsDistance : Hcur < PL.height ? CAM.crouchDistance : CAM.distance;
-  camDist += (camT - camDist) * Math.min(1, dt * 14);
+  camDist += (camT - camDist) * (1 - Math.exp(-dt / (CAM.adsTime / 3)));
   const fovT = +settings.fov * (aimingNow ? CAM.adsFovMultiplier : 1) + (P.sprinting ? CAM.sprintFovAdd : 0);
   if (Math.abs(camera.fov - fovT) > 0.05) { camera.fov += (fovT - camera.fov) * Math.min(1, dt * 12); camera.updateProjectionMatrix(); }
   lookDir.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
   rightV.set(Math.cos(yaw), 0, -Math.sin(yaw));
-  const pivot = new THREE.Vector3(P.x, P.y + (Hcur < PL.height ? CAM.crouchPivotHeight : CAM.pivotHeight), P.z);
+  camLag *= Math.exp(-dt / CAM.landLagTime);
+  const pivot = new THREE.Vector3(P.x, P.y + (Hcur < PL.height ? CAM.crouchPivotHeight : CAM.pivotHeight) - camLag, P.z);
   const want = pivot.clone().addScaledVector(lookDir, -camDist).addScaledVector(rightV, aimingNow ? CAM.adsShoulder : CAM.shoulder);
   const toCam = want.clone().sub(pivot), dl = toCam.length(); toCam.normalize();
   raycaster.set(pivot, toCam); raycaster.far = dl + CAM.collisionPadding;
   const ch = raycaster.intersectObjects(meshList, false);
-  const use = ch.length ? Math.max(CAM.minDistance, ch[0].distance - CAM.collisionPadding) : dl;
+  const hitD = ch.length ? Math.max(CAM.minDistance, ch[0].distance - CAM.collisionPadding) : dl;
+  armLen = hitD < armLen ? hitD : armLen + (hitD - armLen) * (1 - Math.exp(-dt / CAM.springOut));   // snap in, ease out
+  const use = Math.min(armLen, dl);
   camera.position.copy(pivot).addScaledVector(toCam, use); camera.position.y = Math.max(camera.position.y, 0.3);
   shake = Math.max(0, shake - shake * CONFIG.fx.shakeDecay * dt);
   camera.rotation.set(pitch + rnd(-shake, shake), yaw + rnd(-shake, shake), 0);
 
   // character
   const moving = Math.hypot(P.vx, P.vz) > 0.5;
-  let target = yaw;
-  if (mode === 'combat' && slot === 'pickaxe' && moving && !isDown('fire') && !edit) target = Math.atan2(-P.vx, -P.vz);
-  { let df = target - charYaw; df = Math.atan2(Math.sin(df), Math.cos(df)); charYaw += df * Math.min(1, dt * 14); }
+  // face the camera while building / aiming / shooting / editing, otherwise the movement direction
+  if (isDown('fire') || aimingNow) lastActionT = 0.6; else lastActionT -= dt;
+  const faceCam = mode === 'build' || !!edit || aimingNow || lastActionT > 0;
+  let target = faceCam || !moving ? (faceCam ? yaw : charYaw) : Math.atan2(-P.vx, -P.vz);
+  { let df = target - charYaw; df = Math.atan2(Math.sin(df), Math.cos(df)); charYaw += df * (1 - Math.exp(-dt / CAM.turnTime)); }
   me.g.position.set(P.x, P.y, P.z); me.g.rotation.y = charYaw; me.g.visible = !P.dead && use > 0.8;
   animChar(me, speed, dt, Hcur / PL.height);
 
@@ -1397,7 +1437,7 @@ function frame(now) {
     const fireDown = isDown('fire');
     if (mode === 'build') {
       if (firePress) { if (tryPlace()) act = BLD.turboInterval; else if (planBad) sfx.error(); }
-      else if (fireDown && settings.turbo && act <= 0) { if (tryPlace()) act = BLD.turboInterval; }
+      else if ((fireDown || (settings.buildImmediately && isDown(piece))) && settings.turbo && act <= 0) { if (tryPlace()) act = BLD.turboInterval; }
     } else if (equipT <= 0) {
       if (slot === 'pickaxe') { if ((fireDown || firePress) && act <= 0) { swingPickaxe(); act = CONFIG.combat.pickaxe.interval; } }
       else {
@@ -1429,13 +1469,56 @@ function frame(now) {
 applyGraphics(); resetMats(); setMat(0); loadSolo(); respawn(); syncHeld(); quickHelp(); updateHud();
 $('#info').style.display = settings.showFps ? 'block' : 'none';
 { const j = new URLSearchParams(location.search).get('join'); if (j) { $('#joinCode').value = j; join(j); } }
-if (DEBUG) window.__bb = {
-  P, pieces, byId, settings, binds, CONFIG, mats, keyOf, supported,
-  get edit() { return edit; }, get plan() { return plan; }, get planBad() { return planBad; }, get mode() { return mode; },
-  setLook: (y, p) => { yaw = y; pitch = p; }, setPos: (x, y, z) => { P.x = x; P.y = y; P.z = z; P.vx = P.vz = P.vy = 0; },
-  trigger, release, tryPlace, targetFor, openEdit, confirmEdit, setLocked, removePiece, damagePiece, setSlot, setPiece, updateGhost,
-  placePiece, clearAll, applyShape, netSend, takeDamage, editTarget, net, get score() { return [myScore, oppScore, roundOver]; },
-  get slideT() { return slideT; }, get mantle() { return mantle; }, get Hcur() { return Hcur; },
-  setSel: s => { if (edit) edit.sel = s; }, paint: () => { if (edit) edit.painted = true; },
-};
+if (DEBUG) {
+  // ---------------------------------------------------------------------------
+  // Automation API for tests (only with ?debug). Lets tests drive the game
+  // deterministically without pointer lock: pause the real-time loop, then tick.
+  // ---------------------------------------------------------------------------
+  const codeFor = a => binds[a]?.[0] || binds[a]?.[1] || `__${a}`;
+  window.__bb = {
+    CONFIG, settings, binds,
+    start() { gameStarted = true; setLocked(true); },
+    pause(v = true) { paused = v; },
+    tick(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) step(dt); return this.state(); },
+    setLook(y, p) { yaw = y; pitch = p; },
+    teleport(x, y, z) { P.x = x; P.y = y; P.z = z; P.vx = P.vz = P.vy = 0; P.ground = false; },
+    press(a) { const c = codeFor(a); if (!down.has(c)) { down.add(c); trigger(a); } },
+    release(a) { const c = codeFor(a); if (down.delete(c)) release(a); },
+    tap(a) { this.press(a); this.release(a); },
+    set(key, v) { settings[key] = v; applySetting(key); },
+    clear() { clearAll(); resetMats(); },
+    place: (d, o = {}) => !!placePiece(d, o),
+    damage(id, n) { damagePiece(byId.get(id), n); },
+    remove(id) { removePiece(byId.get(id)); },
+    shape(id, s) { applyShape(byId.get(id), s); },
+    setSel(s) { if (edit) edit.sel = s.slice(); },
+    /** Average ms per step and draw calls per frame for the current settings (forces a GPU sync each frame). */
+    profile(frames = 60) {
+      const gl = renderer.getContext(), px = new Uint8Array(4);
+      renderer.info.autoReset = false;
+      step(1 / 60); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      renderer.info.reset();
+      const t0 = performance.now();
+      for (let i = 0; i < frames; i++) { step(1 / 60); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+      const ms = (performance.now() - t0) / frames, info = renderer.info.render;
+      const r = { ms: +ms.toFixed(2), calls: Math.round(info.calls / frames), tris: Math.round(info.triangles / frames), w: innerWidth, h: innerHeight, pr: renderer.getPixelRatio() };
+      renderer.info.autoReset = true; return r;
+    },
+    netSend, takeDamage, keyOf,
+    state() {
+      return {
+        pos: [P.x, P.y, P.z], vel: [P.vx, P.vy, P.vz], grounded: P.ground, height: Hcur, sliding: slideT > 0, mantling: !!mantle,
+        yaw, pitch, mode, piece, slot, mats: [...mats], hp: P.hp, shield: P.sh, dead: P.dead, equip: equipT, ammo: { ...ammo },
+        camDist, camPos: camera.position.toArray(), fov: camera.fov,
+        plan: plan && { ...plan, key: keyOf(plan), bad: planBad },
+        pieces: [...byId.values()].filter(p => !p.world).map(p => ({ id: p.id, key: p.key, kind: p.d.kind, cell: [p.d.i, p.d.k, p.d.j], orient: p.d.orient, rot: p.d.rot,
+          mat: p.d.mat, hp: p.hp, maxHp: p.maxHp, building: p.gain > 0, shape: p.d.shape, owner: p.owner })),
+        edit: edit && { kind: edit.d.kind, pre: edit.pre, target: edit.piece?.id, sel: [...edit.sel], legal: edit.legal, hover: edit.hover },
+        versus, score: [myScore, oppScore], roundOver, ping: net.rtt, collapsing: collapsing.length,
+        render: { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures },
+        fps,
+      };
+    },
+  };
+}
 requestAnimationFrame(frame);
