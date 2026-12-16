@@ -1,5 +1,13 @@
 # Changelog
 
+## Character, look and gun-feel pass
+
+- **New original character** (`gfx/hero.js`, replaces the CC0 robot): a stylized humanoid (jacket, backpack, gloves, knee pads, boots) built in code with a fully procedural animation system: gait-matched walk/run with hip bob, lean and arm swing, strafe (legs turn, torso keeps aim), backpedal, jump tuck / fall, landing dip, crouch, slide, mantle reach, two-hand weapon hold solved with analytic two-bone IK and aimed with the camera pitch, recoil kick on the gun, pickaxe carry + swing arc, build/edit hand gestures, hit react and an elimination fall. You are blue, the opponent is red.
+- **Stylized look**: the photo grass is remapped to a bright painted green ramp, grass blades are more saturated, sun/sky light is brighter and colour grading is punchier (`gfx.gradeSaturation` 1.28). Low preset now keeps some grass (0.2).
+- **Gun feel**: shots kick the view up and it recovers (`camera.recoilRecover` 0.11 s) instead of permanently moving your aim; rifle/SMG crosshair is four ticks whose gap follows the real spread (movement, air, ADS).
+- **Fix**: switching weapons no longer inherits the previous gun's fire cooldown (pump → rifle could not fire for ~0.9 s); the swap is gated by `build.equipTime` only.
+- Known: in a scripted check the crosshair gap did not visibly grow from AR shot bloom alone (it does grow with movement); needs a look.
+
 ## Feel + graphics pass
 
 ### Bugs fixed
